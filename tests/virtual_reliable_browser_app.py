@@ -27,6 +27,9 @@ def dataset_store(dataset_id):
     return {DATASET:store,SECOND_DATASET:second_store}.get(dataset_id)
 WITHHOLD_ACK=os.environ.get("VIRTUAL_RELIABLE_DROP_ACK")=="1"
 withheld=set()
+MANUAL_ACK=os.environ.get("VIRTUAL_RELIABLE_MANUAL_ACK")=="1"
+acks={}
+
 app=Dash(__name__)
 
 def layout():
@@ -47,6 +50,9 @@ def layout():
         grid,
         html.Button("Switch dataset",id="switch-dataset",n_clicks=0) if SWITCH_ENABLED else html.Div(),
         html.Div(id="commit-status"),
+        html.Button("Release ACK",id="release-ack",n_clicks=0),
+        html.Button("Repeat ACK",id="repeat-ack",n_clicks=0),
+        html.Div(id="ack-status"),
         html.Div(id="viewport-status"),
         html.Div(id="range-status"),
     ])
@@ -112,10 +118,25 @@ def persist(batch):
                 "seq":batch.get("seq"),"status":"conflict",
                 "message":"Unknown dataset"}, "Rejected dataset"
     result=selected.apply(batch)
+    if MANUAL_ACK:
+        acks[batch["seq"]]=result
+        return no_update,f"Stored without ACK: {batch['seq']}"
     if WITHHOLD_ACK and result["status"]=="ok" and not withheld:
         withheld.add((batch["streamId"],batch["seq"]))
         return no_update,f"Stored without ACK: {batch['seq']}"
     return result,f"Committed: {batch['seq']} / {result['status']}"
+
+if MANUAL_ACK:
+    @app.callback(Output("grid","editAck",allow_duplicate=True),
+                  Output("ack-status","children"),
+                  Input("release-ack","n_clicks"),Input("repeat-ack","n_clicks"),
+                  prevent_initial_call=True)
+    def release_ack(released,repeated):
+        ack=acks.get(released)
+        if ack is None:
+            return no_update,"ACK unavailable"
+        # Change an ignored field so repeated ACKs reach the React effect.
+        return {**ack,"testDelivery":f"{released}:{repeated}"}, f"ACK {released}:{repeated}"
 
 if SWITCH_ENABLED:
     @app.callback(Output("grid","virtualDatasetId"),Output("grid","editDatasetId"),

@@ -18,10 +18,11 @@ ROOT=Path(__file__).resolve().parents[1]
 PORT=8063
 URL=f"http://127.0.0.1:{PORT}"
 
-def run_test():
+def run_test(manual_ack=False):
     with tempfile.TemporaryDirectory() as temp:
         env={**os.environ,"VIRTUAL_RELIABLE_DB":str(Path(temp)/"grid.sqlite3"),
-             "VIRTUAL_RELIABLE_PORT":str(PORT),"VIRTUAL_RELIABLE_DROP_ACK":"1"}
+             "VIRTUAL_RELIABLE_PORT":str(PORT),"VIRTUAL_RELIABLE_DROP_ACK":"0" if manual_ack else "1",
+             "VIRTUAL_RELIABLE_MANUAL_ACK":"1" if manual_ack else "0"}
         process=subprocess.Popen([sys.executable,"-m","tests.virtual_reliable_browser_app"],
                                  cwd=ROOT,env=env,stdout=subprocess.PIPE,
                                  stderr=subprocess.STDOUT,text=True)
@@ -72,6 +73,45 @@ def run_test():
                        viewport.dispatchEvent(new Event('scroll',{bubbles:true}));""",row)
 
             wait.until(lambda _: has("Row 0"))
+            if manual_ack:
+                def queue():
+                    return driver.execute_script("""
+                        const key='dash-reactgrid:outbox:v1:'+
+                            JSON.stringify(['grid','virtual-rows-v1']);
+                        return JSON.parse(sessionStorage.getItem(key)).queue;
+                    """)
+
+                def sequences():
+                    return [batch["seq"] for batch in queue()]
+
+                def stored(seq):
+                    return f"Stored without ACK: {seq}" == driver.find_element(
+                        By.ID,"commit-status").text
+
+                for i in range(3):
+                    edit(f"Row {i}",f"QueuedEdited{i}")
+                    wait.until(lambda _: len(queue()) == i+1)
+                wait.until(lambda _: stored(1))
+                assert sequences() == [1,2,3]
+                assert [batch["attempt"] for batch in queue()[1:]] == [0,0]
+                for seq in range(1,4):
+                    driver.find_element(By.ID,"release-ack").click()
+                    wait.until(lambda _: sequences() == list(range(seq+1,4)))
+                    if seq < 3:
+                        wait.until(lambda _: stored(seq+1))
+                        driver.find_element(By.ID,"repeat-ack").click()
+                        wait.until(lambda _: driver.find_element(
+                            By.ID,"ack-status").text == f"ACK {seq}:{seq}")
+                        assert sequences() == list(range(seq+1,4))
+                        assert all(batch["attempt"] == 0 for batch in queue()[1:])
+                wait.until(lambda _: "All edits acknowledged" in driver.find_element(
+                    By.CSS_SELECTOR,"#grid .drg-sync-status").text)
+                driver.refresh()
+                for i in range(3):
+                    wait.until(lambda _: has(f"QueuedEdited{i}"))
+                assert sequences() == []
+                return
+
             edit("Row 0","StartEdited")
             wait.until(lambda _: "Stored without ACK: 1" in
                        driver.find_element(By.ID,"commit-status").text)
@@ -157,3 +197,4 @@ def run_test():
 
 if __name__=="__main__":
     run_test()
+    run_test(manual_ack=True)

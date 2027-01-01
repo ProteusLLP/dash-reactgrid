@@ -102,14 +102,24 @@ def run_test(manual_ack=False):
                         driver.find_element(By.ID,"repeat-ack").click()
                         wait.until(lambda _: driver.find_element(
                             By.ID,"ack-status").text == f"ACK {seq}:{seq}")
+                        # A callback status update alone is not a barrier for
+                        # the React ACK effect. Observe a subsequent retry of
+                        # the same head before asserting that it survived.
+                        attempt = queue()[0]["attempt"]
+                        def retried_same_head(_):
+                            pending = queue()
+                            assert [batch["seq"] for batch in pending] == list(range(seq+1,4))
+                            assert all(batch["attempt"] == 0 for batch in pending[1:])
+                            return pending[0]["attempt"] > attempt
+                        wait.until(retried_same_head)
                         assert sequences() == list(range(seq+1,4))
-                        assert all(batch["attempt"] == 0 for batch in queue()[1:])
                 wait.until(lambda _: "All edits acknowledged" in driver.find_element(
                     By.CSS_SELECTOR,"#grid .drg-sync-status").text)
                 driver.refresh()
                 for i in range(3):
                     wait.until(lambda _: has(f"QueuedEdited{i}"))
                 assert sequences() == []
+                print("Queued virtual browser test passed: serial delivery, duplicate ACKs, drainage and reload")
                 return
 
             edit("Row 0","StartEdited")
